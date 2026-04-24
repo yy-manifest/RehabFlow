@@ -11,7 +11,7 @@
     "bullmq": "^5.20.0",
     "ioredis": "^5.4.0",
     "pg": "^8.13.0",
-    "dotenv": "^16.4.0",
+    "dotenv": "^17.4.2",
     "@rehabflow/shared": "workspace:*"
   },
   "devDependencies": {
