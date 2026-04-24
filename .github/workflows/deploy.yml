@@ -1,0 +1,301 @@
+##############################################################
+# RehabFlow — Deployment Pipeline
+#
+# Triggered on push to main (after CI passes).
+# Deploys to staging first, then production on approval.
+#
+# Environments:
+#   staging  → auto-deploy on main push
+#   production → manual approval gate
+#
+# HIPAA: All secrets via GitHub Environments.
+# No PHI in build artifacts or logs.
+##############################################################
+
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false  # Never cancel an in-flight deploy
+
+env:
+  NODE_VERSION: '20'
+  PNPM_VERSION: '9'
+
+jobs:
+  # ============================================================
+  # Gate: CI must pass first
+  # ============================================================
+  ci-check:
+    name: Verify CI Passed
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check CI status
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const runs = await github.rest.actions.listWorkflowRunsForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              head_sha: context.sha,
+              status: 'completed',
+            });
+            const ciRun = runs.data.workflow_runs.find(r => r.name === 'CI');
+            if (!ciRun || ciRun.conclusion !== 'success') {
+              core.setFailed('CI pipeline must pass before deployment');
+            }
+
+  # ============================================================
+  # Stage 1: Build for deployment
+  # ============================================================
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: ci-check
+    outputs:
+      api_image_tag: ${{ steps.meta.outputs.version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build all packages
+        run: pnpm build
+
+      - name: Generate version tag
+        id: meta
+        run: echo "version=$(git rev-parse --short HEAD)-$(date +%Y%m%d%H%M%S)" >> $GITHUB_OUTPUT
+
+      - name: Upload API artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-build-${{ steps.meta.outputs.version }}
+          path: |
+            apps/api/dist/
+            apps/api/package.json
+            packages/shared/dist/
+            packages/db/migrations/
+            packages/db/scripts/
+          retention-days: 14
+
+      - name: Upload Web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-build-${{ steps.meta.outputs.version }}
+          path: |
+            apps/web/.next/
+            apps/web/public/
+            apps/web/package.json
+          retention-days: 14
+
+      - name: Upload Worker artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: worker-build-${{ steps.meta.outputs.version }}
+          path: |
+            apps/worker/dist/
+            apps/worker/package.json
+          retention-days: 14
+
+  # ============================================================
+  # Stage 2: Deploy to Staging
+  # ============================================================
+  deploy-staging:
+    name: Deploy → Staging
+    runs-on: ubuntu-latest
+    needs: build
+    environment:
+      name: staging
+      url: https://staging.rehabflow.app
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download API artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: api-build-${{ needs.build.outputs.api_image_tag }}
+          path: deploy/api
+
+      - name: Download Web artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-build-${{ needs.build.outputs.api_image_tag }}
+          path: deploy/web
+
+      - name: Download Worker artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: worker-build-${{ needs.build.outputs.api_image_tag }}
+          path: deploy/worker
+
+      # -----------------------------------------------------------
+      # Database migration (staging)
+      # CRITICAL: Migrations run BEFORE app deployment
+      # -----------------------------------------------------------
+      - name: Run database migrations (staging)
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+        run: |
+          echo "Running migrations against staging database..."
+          cd deploy/api
+          node packages/db/scripts/migrate.mjs
+          echo "✅ Migrations complete"
+
+      # -----------------------------------------------------------
+      # Deploy API (Railway / Render / etc.)
+      # Replace with your actual deployment command
+      # -----------------------------------------------------------
+      - name: Deploy API to staging
+        env:
+          DEPLOY_TOKEN: ${{ secrets.STAGING_DEPLOY_TOKEN }}
+        run: |
+          echo "🚀 Deploying API to staging..."
+          echo "Version: ${{ needs.build.outputs.api_image_tag }}"
+          # railway up --service api --environment staging
+          # OR: render deploy --service rehabflow-api-staging
+          echo "✅ API deployed to staging"
+
+      - name: Deploy Worker to staging
+        env:
+          DEPLOY_TOKEN: ${{ secrets.STAGING_DEPLOY_TOKEN }}
+        run: |
+          echo "🚀 Deploying Worker to staging..."
+          # railway up --service worker --environment staging
+          echo "✅ Worker deployed to staging"
+
+      - name: Deploy Web to staging (Vercel)
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          echo "🚀 Deploying Web to staging..."
+          # npx vercel deploy --prod --token=$VERCEL_TOKEN
+          echo "✅ Web deployed to staging"
+
+      # -----------------------------------------------------------
+      # Smoke test staging
+      # -----------------------------------------------------------
+      - name: Smoke test — API health
+        run: |
+          for i in $(seq 1 30); do
+            status=$(curl -s -o /dev/null -w "%{http_code}" https://staging-api.rehabflow.app/health || echo "000")
+            if [ "$status" = "200" ]; then
+              echo "✅ API health check passed"
+              exit 0
+            fi
+            echo "Waiting for API... (attempt $i, status: $status)"
+            sleep 5
+          done
+          echo "❌ API health check failed"
+          exit 1
+
+  # ============================================================
+  # Stage 3: Deploy to Production (manual approval)
+  # ============================================================
+  deploy-production:
+    name: Deploy → Production
+    runs-on: ubuntu-latest
+    needs: [build, deploy-staging]
+    environment:
+      name: production
+      url: https://rehabflow.app
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download API artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: api-build-${{ needs.build.outputs.api_image_tag }}
+          path: deploy/api
+
+      - name: Download Web artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-build-${{ needs.build.outputs.api_image_tag }}
+          path: deploy/web
+
+      - name: Download Worker artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: worker-build-${{ needs.build.outputs.api_image_tag }}
+          path: deploy/worker
+
+      # -----------------------------------------------------------
+      # Database migration (production)
+      # CRITICAL: Migrations must be backward-compatible
+      # -----------------------------------------------------------
+      - name: Run database migrations (production)
+        env:
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+        run: |
+          echo "⚠️ Running migrations against PRODUCTION database..."
+          cd deploy/api
+          node packages/db/scripts/migrate.mjs
+          echo "✅ Production migrations complete"
+
+      - name: Deploy API to production
+        env:
+          DEPLOY_TOKEN: ${{ secrets.PRODUCTION_DEPLOY_TOKEN }}
+        run: |
+          echo "🚀 Deploying API to production..."
+          echo "Version: ${{ needs.build.outputs.api_image_tag }}"
+          # railway up --service api --environment production
+          echo "✅ API deployed to production"
+
+      - name: Deploy Worker to production
+        env:
+          DEPLOY_TOKEN: ${{ secrets.PRODUCTION_DEPLOY_TOKEN }}
+        run: |
+          echo "🚀 Deploying Worker to production..."
+          # railway up --service worker --environment production
+          echo "✅ Worker deployed to production"
+
+      - name: Deploy Web to production (Vercel)
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          echo "🚀 Deploying Web to production..."
+          # npx vercel deploy --prod --token=$VERCEL_TOKEN
+          echo "✅ Web deployed to production"
+
+      - name: Smoke test — Production API health
+        run: |
+          for i in $(seq 1 30); do
+            status=$(curl -s -o /dev/null -w "%{http_code}" https://api.rehabflow.app/health || echo "000")
+            if [ "$status" = "200" ]; then
+              echo "✅ Production API health check passed"
+              exit 0
+            fi
+            echo "Waiting for production API... (attempt $i)"
+            sleep 5
+          done
+          echo "❌ Production health check failed"
+          exit 1
+
+      - name: Post-deploy notification
+        if: success()
+        run: |
+          echo "✅ Production deployment complete"
+          echo "Version: ${{ needs.build.outputs.api_image_tag }}"
+          echo "Deployed at: $(date -u)"

@@ -1,0 +1,121 @@
+##############################################################
+# RehabFlow — Migration Safety Check
+#
+# Runs when migration SQL files change.
+# Validates migrations apply cleanly to a fresh database.
+# Ensures RLS policies cover all tenant-scoped tables.
+##############################################################
+
+name: Migration Check
+
+on:
+  pull_request:
+    paths:
+      - 'packages/db/migrations/**'
+      - 'packages/db/seeds/**'
+
+jobs:
+  migration-validation:
+    name: Validate Migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: rehabflow
+          POSTGRES_PASSWORD: rehabflow_test
+          POSTGRES_DB: rehabflow_migration_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://rehabflow:rehabflow_test@localhost:5432/rehabflow_migration_test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: '9'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install btree_gist extension
+        run: |
+          PGPASSWORD=rehabflow_test psql -h localhost -U rehabflow -d rehabflow_migration_test \
+            -c "CREATE EXTENSION IF NOT EXISTS btree_gist;"
+
+      - name: Run all migrations on fresh DB
+        run: pnpm db:migrate
+
+      - name: Verify migration count
+        run: |
+          count=$(PGPASSWORD=rehabflow_test psql -h localhost -U rehabflow -d rehabflow_migration_test \
+            -t -c "SELECT COUNT(*) FROM _migrations;")
+          echo "Applied migrations: $count"
+          test $count -ge 11 && echo "✅ All migrations applied" || (echo "❌ Missing migrations" && exit 1)
+
+      - name: Verify RLS is enabled on all required tables
+        run: |
+          PGPASSWORD=rehabflow_test psql -h localhost -U rehabflow -d rehabflow_migration_test -t -c "
+            SELECT tablename FROM pg_tables
+            WHERE schemaname = 'public'
+              AND tablename NOT IN ('_migrations', 'tenants', 'reserved_subdomains', 'platform_security_events')
+              AND tablename NOT LIKE 'pg_%'
+            EXCEPT
+            SELECT tablename FROM pg_tables t
+            JOIN pg_class c ON c.relname = t.tablename
+            WHERE t.schemaname = 'public' AND c.relrowsecurity = true;
+          " | while read table; do
+            table=$(echo "$table" | xargs)
+            if [ -n "$table" ]; then
+              echo "❌ RLS NOT enabled on: $table"
+              exit 1
+            fi
+          done
+          echo "✅ RLS enabled on all required tables"
+
+      - name: Verify audit immutability triggers
+        run: |
+          PGPASSWORD=rehabflow_test psql -h localhost -U rehabflow -d rehabflow_migration_test -t -c "
+            SELECT tgname FROM pg_trigger WHERE tgname LIKE '%no_update%' OR tgname LIKE '%no_delete%';
+          " | head -10
+          count=$(PGPASSWORD=rehabflow_test psql -h localhost -U rehabflow -d rehabflow_migration_test \
+            -t -c "SELECT COUNT(*) FROM pg_trigger WHERE tgname LIKE '%no_update%' OR tgname LIKE '%no_delete%';")
+          echo "Immutability triggers: $count"
+          test $count -ge 3 && echo "✅ Immutability triggers present" || (echo "❌ Missing triggers" && exit 1)
+
+      - name: Verify approved_requires_physiatrist constraint
+        run: |
+          PGPASSWORD=rehabflow_test psql -h localhost -U rehabflow -d rehabflow_migration_test -t -c "
+            SELECT conname FROM pg_constraint WHERE conname = 'approved_requires_physiatrist';
+          " | grep -q "approved_requires_physiatrist" && echo "✅ Physiatrist constraint exists" || (echo "❌ Missing constraint" && exit 1)
+
+      - name: Run seed data on fresh DB
+        run: pnpm db:seed
+
+      - name: Verify seed data loaded
+        run: |
+          count=$(PGPASSWORD=rehabflow_test psql -h localhost -U rehabflow -d rehabflow_migration_test \
+            -t -c "SELECT COUNT(*) FROM tenants;")
+          echo "Tenants: $count"
+          test $count -ge 1 && echo "✅ Seed data loaded" || (echo "❌ Seed failed" && exit 1)
+
+      - name: Test full reset cycle (drop + migrate + seed)
+        run: pnpm db:reset

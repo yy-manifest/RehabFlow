@@ -1,0 +1,73 @@
+# Dependabot — Automated dependency security updates
+# HIPAA: Keep dependencies patched for known vulnerabilities
+
+version: 2
+
+updates:
+  # npm packages
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 10
+    labels:
+      - "dependencies"
+      - "security"
+    reviewers:
+      - "yrahmo"
+    groups:
+      # Group minor/patch updates together
+      production:
+        patterns:
+          - "express"
+          - "pg"
+          - "bullmq"
+          - "ioredis"
+          - "jsonwebtoken"
+          - "bcryptjs"
+          - "otplib"
+          - "zod"
+          - "next"
+          - "react"
+        update-types:
+          - "minor"
+          - "patch"
+      dev:
+        patterns:
+          - "typescript"
+          - "@types/*"
+          - "jest"
+          - "ts-jest"
+          - "tsx"
+          - "eslint"
+          - "prettier"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # GitHub Actions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "ci"
+      - "dependencies"
+
+  # Docker base images
+  - package-ecosystem: "docker"
+    directory: "/apps/api"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "docker"
+      - "security"
+
+  - package-ecosystem: "docker"
+    directory: "/apps/worker"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "docker"
+      - "security"

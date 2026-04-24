@@ -1,0 +1,44 @@
+version: "3.9"
+
+services:
+  # PostgreSQL 15 — Primary datastore with RLS
+  postgres:
+    image: postgres:15-alpine
+    container_name: rehabflow-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: rehabflow
+      POSTGRES_PASSWORD: rehabflow_dev
+      POSTGRES_DB: rehabflow
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rehabflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Redis 7 — BullMQ background jobs + WebSocket pub/sub
+  # WARNING: No PHI in Redis payloads — IDs and metadata only
+  redis:
+    image: redis:7-alpine
+    container_name: rehabflow-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pg_data:
+    driver: local
+  redis_data:
+    driver: local
