@@ -15,7 +15,7 @@
     "@rehabflow/shared": "workspace:*"
   },
   "devDependencies": {
-    "typescript": "^5.4.0",
+    "typescript": "^6.0.3",
     "tsx": "^4.19.0",
     "@types/pg": "^8.11.0",
     "@rehabflow/config": "workspace:*"
