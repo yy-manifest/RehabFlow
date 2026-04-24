@@ -7,7 +7,7 @@
 # ============================================================
 
 # Stage 1: Build
-FROM node:20-alpine AS builder
+FROM node:25-alpine AS builder
 
 RUN corepack enable && corepack prepare pnpm@9 --activate
 
@@ -34,7 +34,7 @@ RUN pnpm --filter @rehabflow/shared build
 RUN pnpm --filter @rehabflow/api build
 
 # Stage 2: Production
-FROM node:20-alpine AS production
+FROM node:25-alpine AS production
 
 RUN corepack enable && corepack prepare pnpm@9 --activate
 
