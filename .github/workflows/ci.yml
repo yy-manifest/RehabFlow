@@ -107,7 +107,7 @@ jobs:
 
       - name: Upload coverage
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unit-coverage
           path: coverage/
@@ -246,7 +246,7 @@ jobs:
           test $count -ge 11 && echo "✅ All migrations present" || (echo "❌ Missing migrations" && exit 1)
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-output
           path: |
