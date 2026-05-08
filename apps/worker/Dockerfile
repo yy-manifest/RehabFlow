@@ -6,7 +6,7 @@
 # No PHI in Redis payloads.
 # ============================================================
 
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 
 RUN corepack enable && corepack prepare pnpm@9 --activate
 WORKDIR /app
@@ -24,7 +24,7 @@ COPY apps/worker/ apps/worker/
 RUN pnpm --filter @rehabflow/shared build
 RUN pnpm --filter @rehabflow/worker build
 
-FROM node:20-alpine AS production
+FROM node:26-alpine AS production
 
 RUN corepack enable && corepack prepare pnpm@9 --activate
 WORKDIR /app
